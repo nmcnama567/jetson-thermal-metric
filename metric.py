@@ -3,14 +3,22 @@
 
 Computes, for every product in products.csv:
 
-    M   = Q / (A_wetted * dT_allow)   [W/m^2K]  -- average heat-transfer
-          coefficient the whole exterior must deliver at the rated corner
-    W/L = Q / envelope volume         [W/L]     -- vendor density figure
+    M       = Q / (A_wetted * dT_allow)   [W/m^2K]  -- average heat-transfer
+              coefficient the whole exterior must deliver at the rated corner
+    ceiling = h_conv + h_r° ε (A_env / A_wetted)    -- that product's own
+              still-air supply per wetted m^2
+    W/L     = Q / envelope volume         [W/L]     -- vendor density figure
 
-Free convection on fin fields supplies h ~ 2-6 W/m^2K and envelope radiation
-an effective 2-4, so still air tops out around M ~ 6-8. A product above ~8 is
-banking on chassis conduction, duty-cycle throttling, or a kinder rating
-corner. See README.md for the full methodology.
+The still-air ceiling is geometry-dependent, because the two supplies scale
+differently: convection acts on the wetted area (h_conv here from the Simons
+flat-plate form 1.42*(dT/L)^0.25 at the envelope height -- an overestimate
+for deep choked fin channels, where it can fall toward ~1.5 W/m^2K), while
+radiation leaves only from the projected envelope, adding
+7.54 * (A_env/A_wetted) effective at eps 0.9. A deep fin deck (augmentation
+8+) tops out near ~6 W/m^2K, a shallow-ribbed box near ~10, a bare box at
+~11-12. A product whose M exceeds its own ceiling is banking on chassis
+conduction, duty-cycle throttling, or a kinder rating corner. See README.md
+for the full methodology.
 
 Usage:  python3 metric.py [products.csv]
 Prints the table ranked by M (most aggressive loading first) and writes it
@@ -21,7 +29,13 @@ import csv
 import sys
 from pathlib import Path
 
-FREE_AIR_CEILING = 8.0  # W/m^2K, approx. still-air convection + radiation limit
+H_R_EPS = 7.54  # W/m^2K, linearized radiation at eps 0.9, 333 K mean film
+
+
+def ceiling(dt, height, a_env, a_wetted):
+    """Per-product still-air supply per wetted m^2."""
+    h_conv = 1.42 * (dt / height) ** 0.25
+    return h_conv + H_R_EPS * (a_env / a_wetted)
 
 
 def load(csv_path):
@@ -31,6 +45,8 @@ def load(csv_path):
             q = float(r["q_w"])
             dt = float(r["dt_k"])
             a = float(r["a_wetted_m2"])
+            a_env = float(r["a_env_m2"])
+            height = float(r["height_m"])
             vol = float(r["env_vol_l"])
             rows.append(
                 {
@@ -42,6 +58,7 @@ def load(csv_path):
                     "vol": vol,
                     "note": r.get("note", "").strip(),
                     "m": q / (a * dt),
+                    "ceiling": ceiling(dt, height, a_env, a),
                     "wl": q / vol,
                 }
             )
@@ -62,12 +79,13 @@ def build_table(rows):
         "ΔT (K)",
         "A_wetted (m²)",
         "M (W/m²K)",
+        "Own ceiling",
         "W/L",
     ]
     body = []
     for i, r in enumerate(sorted(rows, key=lambda r: r["m"], reverse=True), 1):
         m_cell = f"{r['m']:.1f}"
-        flag = " *" if r["m"] > FREE_AIR_CEILING else ""
+        flag = " *" if r["m"] > r["ceiling"] else ""
         body.append(
             [
                 str(i),
@@ -77,6 +95,7 @@ def build_table(rows):
                 fmt_num(r["dt"]),
                 fmt_num(r["a"]),
                 m_cell + flag,
+                f"~{r['ceiling']:.1f}",
                 f"{r['wl']:.1f}",
             ]
         )
@@ -91,7 +110,8 @@ def print_text(header, body):
     for row in body:
         print("  ".join(c.ljust(w) for c, w in zip(row, widths)))
     print()
-    print(f"* M above the ~{FREE_AIR_CEILING:g} W/m²K free-air ceiling: the rating "
+    print("* M above that product's own still-air ceiling "
+          "(convection + envelope radiation on its own geometry): the rating "
           "leans on mount conduction, throttling, or a kinder corner.")
 
 
@@ -99,8 +119,9 @@ def write_markdown(header, body, rows, out_path):
     lines = [
         "# Ranked area loading — M = Q / (A_wetted × ΔT_allow)",
         "",
-        "Ranked most aggressive first. Entries marked `*` demand more than the",
-        f"~{FREE_AIR_CEILING:g} W/m²K that still-air convection plus radiation can supply.",
+        "Ranked most aggressive first. Each product is judged against its own",
+        "still-air ceiling (convection + envelope radiation for its own geometry);",
+        "entries marked `*` demand more than their own ceiling supplies.",
         "",
         "| " + " | ".join(header) + " |",
         "|" + "|".join("---" for _ in header) + "|",
